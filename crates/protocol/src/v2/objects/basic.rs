@@ -36,6 +36,15 @@ define_packet! {
 	}
 }
 
+define_packet! {
+	Quatf {
+		x: f32,
+		y: f32,
+		z: f32,
+		w: f32
+	}
+}
+
 define_packet! { RangeF { min: f32, max: f32 } }
 
 define_packet! { RangeI { min: i32, max: i32 } }

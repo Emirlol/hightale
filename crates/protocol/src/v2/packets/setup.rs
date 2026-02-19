@@ -7,6 +7,7 @@ use crate::{
 	define_enum,
 	v2::Asset,
 };
+use crate::v2::FormattedMessage;
 
 // Simple signal packet with no data
 define_packet! { AssetFinalize }
@@ -127,7 +128,7 @@ define_packet! {
 			required percent_complete_subitem: i32,
 		}
 		variable {
-			opt(1) message: String,
+			opt(1) message: FormattedMessage,
 		}
 	}
 }

@@ -86,7 +86,8 @@ define_packet! {
 			required shape: DebugShape,
 			opt(1) color: Vector3f,
 			required time: f32,
-			required fade: bool
+			required fade: bool,
+			required opacity: f32
 		}
 		variable {
 			opt(2) matrix: Vec<f32>,

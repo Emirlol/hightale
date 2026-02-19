@@ -15,7 +15,6 @@ use uuid::Uuid;
 
 use crate::{
 	codec::{
-		BitOptionVec,
 		BoundedVarLen,
 		FixedAscii,
 		HytaleCodec,
@@ -40,6 +39,7 @@ use crate::{
 		Color,
 		ColorAlpha,
 		ColorLight,
+		ComponentUpdate,
 		InteractionCooldown,
 		InteractionRules,
 		RangeF,
@@ -299,8 +299,8 @@ define_packet! {
 			required required_tier_level: i32,
 		}
 		variable {
-			opt(1) id: String,
-			opt(2) categories: Vec<String>
+			required id: String,
+			opt(1) categories: Vec<String>
 		}
 	}
 }
@@ -403,22 +403,12 @@ define_enum! {
 		Mounted = 22,
 		NewSpawn = 23,
 		ActiveAnimations = 24,
+		Prop = 25
 	}
 }
 
 define_packet! {
 	Nameplate {
-		variable {
-			opt(1) text: String
-		}
-	}
-}
-
-define_packet! {
-	CombatTextUpdate {
-		fixed {
-			required hit_angle_deg: f32,
-		}
 		variable {
 			opt(1) text: String
 		}
@@ -567,6 +557,8 @@ define_packet! {
 			required scale: f32,
 			required eye_height: f32,
 			required crouch_offset: f32,
+			required sitting_offset: f32,
+			required sleeping_offset: f32,
 			opt(0, 1) hitbox: Hitbox,
 			opt(0, 2) light: ColorLight,
 			required phobia: Phobia,
@@ -722,47 +714,7 @@ define_packet! {
 		}
 	}
 }
-define_packet! {
-	MountedUpdate {
-		fixed {
-			required mounted_to_entity: i32,
-			opt(1) attachment_offset: Vector3f,
-			required mount_controller: MountController,
-			opt(2) block: BlockMount,
-		}
-	}
-}
-define_packet! {
-	ComponentUpdate {
-		fixed {
-			required update_type: ComponentUpdateType,
-			required block_id: i32,
-			required entity_scale: f32,
-			opt(0, 1) transform: ModelTransform,
-			opt(0, 2) movement_states: MovementStates,
-			opt(0, 4) dynamic_light: ColorLight,
-			required hitbox_collision_config_index: i32,
-			required repulsion_config_index: i32,
-			required prediction_id: Uuid,
-			opt(0, 8) mounted: MountedUpdate,
-		}
-		variable {
-			opt(0, 16) nameplate: Nameplate,
-			opt(0, 32) entity_ui_components: Vec<i32>,
-			opt(0, 64) combat_text_update: CombatTextUpdate,
-			opt(0, 128) model: Model,
-			opt(1, 1) skin: setup::PlayerSkin,
-			opt(1, 2) item: ItemWithAllMetadata,
-			opt(1, 4) equipment: Equipment,
-			opt(1, 8) entity_stat_updates: HashMap<i32, Vec<EntityStatUpdate>>,
-			opt(1, 16) entity_effect_updates: Vec<EntityEffectUpdate>,
-			opt(1, 32) interactions: HashMap<InteractionType, i32>,
-			opt(1, 64) sound_event_ids: Vec<i32>,
-			opt(1, 128) interaction_hint: String,
-			opt(2, 1) active_animations: BitOptionVec<String>,
-		}
-	}
-}
+
 define_packet! {
 	EntityUpdate {
 		fixed {
@@ -805,6 +757,8 @@ define_enum! {
 		Cone = 2,
 		Cube = 3,
 		Frustum = 4,
+		Sector = 5,
+		Disc = 6
 	}
 }
 
@@ -862,7 +816,8 @@ define_packet! { SavedMovementStates { flying: bool } }
 define_enum! {
 	pub enum PickupLocation {
 		Hotbar = 0,
-		Storage = 1
+		Storage = 1,
+		Backpack = 2,
 	}
 }
 
@@ -1005,8 +960,8 @@ define_packet! {
 			required objective_uuid: Uuid,
 		}
 		variable {
-			opt(1) objective_title_key: String,
-			opt(2) objective_description_key: String,
+			opt(1) objective_title_key: FormattedMessage,
+			opt(2) objective_description_key: FormattedMessage,
 			opt(4) objective_line_id: String,
 			opt(8) tasks: Vec<ObjectiveTask>
 		}
@@ -1019,7 +974,7 @@ define_packet! {
 			required completion_needed: i32,
 		}
 		variable {
-			opt(1) task_description_key: String
+			opt(1) task_description_key: FormattedMessage
 		}
 	}
 }
@@ -1389,6 +1344,7 @@ define_packet! {
 		wall_placement_override_block_id: i32,
 		floor_placement_override_block_id: i32,
 		ceiling_placement_override_block_id: i32,
+		allow_break_replace: bool
 	}
 }
 
@@ -1973,6 +1929,13 @@ define_packet! {
 	}
 }
 
+define_enum! {
+	pub enum FluidDrawType {
+		None = 0,
+		Liquid = 1,
+	}
+}
+
 define_packet! {
 	Fluid {
 		fixed {
@@ -1980,6 +1943,7 @@ define_packet! {
 			required requires_alpha_blending: bool,
 			required opacity: Opacity,
 			opt(1) light: ColorLight,
+			required draw_type: FluidDrawType,
 			required fluid_fx_index: i32,
 			required block_sound_set_index: i32,
 			opt(2) particle_color: Color,
@@ -1988,8 +1952,9 @@ define_packet! {
 			opt(4) id: String,
 			opt(8) cube_textures: Vec<BlockTextures>,
 			opt(16) shader_effect: Vec<ShaderType>,
-			opt(32) block_particle_set_id: String,
-			opt(64) tag_indexes: Vec<i32>,
+			opt(32) particles: Vec<ModelParticle>,
+			opt(64) block_particle_set_id: String,
+			opt(128) tag_indexes: Vec<i32>,
 		}
 	}
 }
@@ -3073,7 +3038,8 @@ packet_enum! {
 	}
 
 	auth {
-		10 => Status,
+		// TODO: Remove these "deprecated" packets after confirming in the next update
+		// 10 => Status, // This packet exists, but is not included in the registry on the java side - presumably for deprecation
 		11 => AuthGrant { direction: s2c },
 		12 => AuthToken { direction: c2s },
 		13 => ServerAuthToken { direction: s2c },
@@ -3256,6 +3222,7 @@ packet_enum! {
 		232 => UpdateLanguage { direction: c2s },
 		233 => WorldSavingStatus { direction: s2c },
 		234 => OpenChatWithCommand { direction: s2c },
+		235 => UpdateAnchorUI { direction: s2c } [compressed]
 	}
 
 	worldmap {
@@ -3265,6 +3232,7 @@ packet_enum! {
 		243 => UpdateWorldMapVisible { direction: c2s },
 		244 => TeleportToWorldMapMarker { direction: c2s },
 		245 => TeleportToWorldMapPosition { direction: c2s },
+		246 => CreateUserMarker { direction: s2c }
 	}
 
 	serveraccess {
@@ -3313,7 +3281,7 @@ packet_enum! {
 		315 => AssetEditorUpdateAssetPack,
 		316 => AssetEditorCreateAssetPack { direction: c2s },
 		317 => AssetEditorDeleteAssetPack,
-		318 => AssetEditorEnableAssetPack { direction: s2c },
+		// 318 => AssetEditorEnableAssetPack, // Similar to status, exists but is not registered in the registry
 		319 => AssetEditorAssetListSetup { direction: s2c } [compressed],
 		320 => AssetEditorAssetListUpdate { direction: s2c } [compressed],
 		321 => AssetEditorRequestChildrenList { direction: c2s },
@@ -3343,7 +3311,7 @@ packet_enum! {
 		345 => AssetEditorExportAssetFinalize { direction: s2c },
 		346 => AssetEditorExportDeleteAssets { direction: s2c },
 		347 => AssetEditorExportComplete { direction: s2c },
-		348 => AssetEditorRebuildCaches { direction: s2c },
+		// 348 => AssetEditorRebuildCaches, // Similar to those above, this was removed from the registry
 		349 => AssetEditorUndoChanges { direction: c2s },
 		350 => AssetEditorRedoChanges { direction: c2s },
 		351 => AssetEditorUndoRedoReply { direction: s2c },
@@ -3384,5 +3352,7 @@ packet_enum! {
 		421 => BuilderToolSetEntityPickupEnabled { direction: c2s },
 		422 => BuilderToolSetEntityLight { direction: c2s },
 		423 => BuilderToolSetNPCDebug { direction: c2s },
+		// 424 doesn't exist for some reason
+		425 => BuilderToolSetEntityCollision { direction: c2s },
 	}
 }

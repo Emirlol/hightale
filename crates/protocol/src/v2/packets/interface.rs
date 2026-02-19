@@ -365,6 +365,18 @@ define_packet! {
 	}
 }
 define_packet! {
+	UpdateAnchorUI {
+		fixed {
+		    required clear: bool,
+		}
+		variable {
+			opt(1) anchor_id: String,
+			opt(2) commands: Vec<CustomUICommand>,
+			opt(4) event_bindings: Vec<CustomUIEventBinding>,
+		}
+	}
+}
+define_packet! {
 	UpdateKnownRecipes {
 		variable {
 			opt(1) known: HashMap<String, CraftingRecipe>

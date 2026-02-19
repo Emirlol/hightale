@@ -19,6 +19,7 @@ use crate::{
 		Vector3i,
 	},
 };
+use crate::v2::Quatf;
 
 define_enum! {
 	pub enum Axis {
@@ -316,16 +317,15 @@ define_packet! {
 define_packet! {
 	BuilderToolSelectionTransform {
 		fixed {
-			opt(1) initial_selection_min: Vector3i,
-			opt(2) initial_selection_max: Vector3i,
-			opt(4) initial_rotation_origin: Vector3f,
+			opt(1) rotation: Quatf,
+			opt(2) translation_offset: Vector3i,
+			opt(4) initial_selection_min: Vector3i,
+			opt(8) initial_selection_max: Vector3i,
+			opt(16) initial_rotation_origin: Vector3f,
 			required cut_original: bool,
 			required apply_transformation_to_selection_min_max: bool,
 			required is_exiting_transform_mode: bool,
-			opt(8) initial_paste_point_for_clipboard_paste: Vector3i,
-		}
-		variable {
-			opt(16) transformation_matrix: Vec<f32>
+			opt(32) initial_paste_point_for_clipboard_paste: Vector3i,
 		}
 	}
 }
@@ -334,6 +334,17 @@ define_packet! {
 	BuilderToolSelectionUpdate {
 		min: Vector3i,
 		max: Vector3i
+	}
+}
+
+define_packet! {
+	BuilderToolSetEntityCollision {
+		fixed {
+			required entity_id: i32,
+		}
+		variable {
+			opt(1) collision_type: String,
+		}
 	}
 }
 

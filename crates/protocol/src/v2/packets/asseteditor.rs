@@ -615,7 +615,8 @@ define_packet! {
 			opt(4) website: String,
 			opt(8) description: String,
 			opt(16) version: String,
-			opt(32) author_info: Vec<AuthorInfo>
+			opt(32) author_info: Vec<AuthorInfo>,
+			opt(64) server_version: String
 		}
 	}
 }

@@ -9,3 +9,6 @@ pub use interaction::*;
 
 mod selector;
 pub use selector::*;
+
+mod component;
+pub use component::*;

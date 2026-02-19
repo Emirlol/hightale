@@ -289,7 +289,7 @@ impl PlayerConnection {
 		let id = packet.id();
 		trace!("Sending packet (id={}, {} bytes)", id, len);
 		header.put_i32_le(len);
-		header.put_i32_le(id);
+		header.put_u32_le(id);
 
 		self.send.write_all(&header).await?;
 		self.send.write_all(&payload).await?;
@@ -309,7 +309,7 @@ impl PlayerConnection {
 
 	async fn read_packet(&mut self) -> Result<Packet> {
 		let len = self.recv.read_i32_le().await? as usize;
-		let id = self.recv.read_i32_le().await?;
+		let id = self.recv.read_u32_le().await?;
 		trace!("Receiving packet id={} ({} bytes)", id, len);
 
 		if len > 1677721600 {
@@ -319,7 +319,7 @@ impl PlayerConnection {
 		let mut buf = BytesMut::zeroed(len); // This can't be just `with_capacity` because its length would be 0, which is what's used in read_exact. That means 0 bytes will be read.
 		self.recv.read_exact(&mut buf).await?;
 
-		let is_compressed = v2::is_id_compressed(id);
+		let is_compressed = Packet::is_id_compressed(id);
 
 		let mut final_data = if is_compressed && !buf.is_empty() {
 			let mut writer = BytesMut::with_capacity(buf.len() + 1024).writer();

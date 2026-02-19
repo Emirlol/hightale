@@ -2,6 +2,7 @@ use proc_macro::TokenStream;
 use quote::{
 	quote,
 	quote_spanned,
+	ToTokens,
 };
 use syn::{
 	parse_macro_input,
@@ -13,6 +14,7 @@ use syn::{
 };
 
 mod define_packet;
+mod packet_enum;
 
 #[proc_macro_derive(FixedSize)]
 pub fn derive_fixed_size(input: TokenStream) -> TokenStream {
@@ -152,4 +154,30 @@ pub fn derive_fixed_size(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn define_packet(input: TokenStream) -> TokenStream {
 	parse_macro_input!(input as define_packet::PacketDefinition).to_tokens().into()
+}
+
+/// Defines the packet registry.
+/// Expected format:
+///
+/// ```
+/// packet_enum! {
+///     connection { // The module name that contains the packet bodies.
+///         0 => Connect, // id => name
+///         1 => Disconnect { direction: c2s | s2c, channel: chunks | world_map }, // Direction and channel are optional, they default to `direction: both` and `channel: default`.
+///         2 => Ping [compressed], // Compressed is optional, it defaults to false.
+///         3 => Pong { direction: c2s } [compressed], // The metadata and the flags can be chained
+///     }
+/// }
+/// ```
+///
+/// The direction is either `c2s`, `s2c` or empty for bidirectional.
+/// The channel is either `chunks`, `world_map` or empty for default.
+/// `[compressed]` can be appended after the entry to indicate the packet should be compressed when encoding and vice versa.
+/// This macro assumes the enum entry and the packet body have the same name.
+/// The module name specified before a block defines where to find the packet bodies.
+/// In the above example, all 4 packets are inside of `mod connection`, so they're wrapped in a block that is prefixed with the mod's name.
+/// The module names aren't distinguished keys, there can be multiple blocks with the same module name.
+#[proc_macro]
+pub fn packet_enum(input: TokenStream) -> TokenStream {
+	parse_macro_input!(input as packet_enum::PacketEnumDefinition).into_token_stream().into()
 }

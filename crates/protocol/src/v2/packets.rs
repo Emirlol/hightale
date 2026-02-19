@@ -4,11 +4,13 @@ use std::collections::HashMap;
 
 use bytes::{
 	Buf,
-	Bytes,
 	BytesMut,
 };
 use ordered_float::OrderedFloat;
-use protocol_macros::define_packet;
+use protocol_macros::{
+	define_packet,
+	packet_enum,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -3046,421 +3048,341 @@ define_packet! {
 	}
 }
 
-// Helper struct so we can check compression before decoding
-pub struct PacketInfo {
-	pub compressed: bool,
+#[derive(Debug, Clone, Copy, Default)]
+pub enum PacketDirection {
+	#[default]
+	Both,
+	ClientToServer,
+	ServerToClient,
 }
 
-macro_rules! packet_enum {
-    (
-        // Syntax: ID => Variant(Type) [compressed?]
-        $( $id:literal => $variant:ident($module:ident::$st:ident) $( [ $compressed:tt ] )? ),* $(,)?
-    ) => {
-        #[derive(Debug, Clone)]
-        pub enum Packet {
-            $( $variant($module::$st), )*
-            Unknown(i32, Bytes),
-        }
-
-        impl Packet {
-            pub fn id(&self) -> i32 {
-                match self {
-                    $( Packet::$variant(_) => $id, )*
-                    Packet::Unknown(id, _) => *id,
-                }
-            }
-
-            pub fn is_compressed(&self) -> bool {
-                match self {
-                    // If [compressed] is present, return true, else false
-                    $( Packet::$variant(_) => {
-                        0 $( + is_compressed_helper!($compressed) )? == 1
-                    }, )*
-                    _ => false
-                }
-            }
-
-            pub fn encode(&self, buf: &mut BytesMut) -> PacketResult<()> {
-                match self {
-                    $( Packet::$variant(pkt) => pkt.encode(buf)?, )*
-                    Packet::Unknown(_, data) => buf.extend_from_slice(data),
-                }
-				Ok(())
-            }
-
-            pub fn decode(id: i32, buf: &mut impl Buf) -> PacketResult<Self> {
-                match id {
-                    $(
-                        $id => {
-                            let pkt = $module::$st::decode(buf)?;
-                            Ok(Packet::$variant(pkt))
-                        }
-                    )*
-                    _ => {
-                        Ok(Packet::Unknown(id, buf.copy_to_bytes(buf.remaining())))
-                    }
-                }
-            }
-        }
-
-        pub fn is_id_compressed(id: i32) -> bool {
-            match id {
-                 $(
-                    $id => {
-                        0 $( + is_compressed_helper!($compressed) )? == 1
-                    },
-                 )*
-                 _ => false
-            }
-        }
-
-        $(
-            impl From<$module::$st> for Packet {
-                fn from(p: $module::$st) -> Self {
-                    Packet::$variant(p)
-                }
-            }
-        )*
-
-	    #[cfg(test)]
-        mod __packet_size_report {
-            use super::*;
-
-            #[test]
-            fn print_packet_variant_sizes() {
-                let mut sizes: Vec<(&'static str, usize)> = vec![
-                    $(
-                        (
-                            stringify!($variant),
-                            core::mem::size_of::<$module::$st>(),
-                        ),
-                    )*
-                    ("Unknown(i32, Bytes)", core::mem::size_of::<(i32, Bytes)>()),
-                ];
-
-                // Biggest first
-                sizes.sort_by_key(|&(_, s)| core::cmp::Reverse(s));
-
-                eprintln!("Packet size: {} bytes", core::mem::size_of::<Packet>());
-                eprintln!("Packet alignment: {} bytes", core::mem::align_of::<Packet>());
-                eprintln!("--- variant payload sizes ---");
-                for (name, sz) in sizes {
-                    eprintln!("{:>32}: {:>6} bytes", name, sz);
-                }
-            }
-        }
-    };
-}
-
-// Helper macro to detect presence of the token
-macro_rules! is_compressed_helper {
-	(compressed) => {
-		1
-	};
+#[derive(Debug, Clone, Copy, Default)]
+pub enum NetworkChannel {
+	#[default]
+	Default,
+	Chunks,
+	WorldMap,
 }
 
 packet_enum! {
-	// Connection
-	0 => Connect(connection::Connect),
-	1 => Disconnect(connection::Disconnect),
-	2 => Ping(connection::Ping),
-	3 => Pong(connection::Pong),
+	connection {
+		0 => Connect { direction: c2s },
+		1 => Disconnect,
+		2 => Ping { direction: s2c },
+		3 => Pong { direction: c2s },
+	}
 
-	// Auth
-	10 => Status(auth::Status),
-	11 => AuthGrant(auth::AuthGrant),
-	12 => AuthToken(auth::AuthToken),
-	13 => ServerAuthToken(auth::ServerAuthToken),
-	14 => ConnectAccept(auth::ConnectAccept),
-	15 => PasswordResponse(auth::PasswordResponse),
-	16 => PasswordAccepted(auth::PasswordAccepted),
-	17 => PasswordRejected(auth::PasswordRejected),
-	18 => ClientReferral(auth::ClientReferral),
+	auth {
+		10 => Status,
+		11 => AuthGrant { direction: s2c },
+		12 => AuthToken { direction: c2s },
+		13 => ServerAuthToken { direction: s2c },
+		14 => ConnectAccept { direction: c2s },
+		15 => PasswordResponse { direction: c2s },
+		16 => PasswordAccepted { direction: s2c },
+		17 => PasswordRejected { direction: s2c },
+		18 => ClientReferral { direction: s2c },
+	}
 
-	// Setup
-	20 => WorldSettings(setup::WorldSettings) [compressed],
-	21 => WorldLoadProgress(setup::WorldLoadProgress),
-	22 => WorldLoadFinished(setup::WorldLoadFinished),
-	23 => RequestAssets(setup::RequestAssets) [compressed],
-	24 => AssetInitialize(setup::AssetInitialize),
-	25 => AssetPart(setup::AssetPart) [compressed],
-	26 => AssetFinalize(setup::AssetFinalize),
-	27 => RemoveAssets(setup::RemoveAssets),
-	28 => RequestCommonAssetsRebuild(setup::RequestCommonAssetsRebuild),
-	29 => SetUpdateRate(setup::SetUpdateRate),
-	30 => SetTimeDilation(setup::SetTimeDilation),
-	31 => UpdateFeatures(setup::UpdateFeatures),
-	32 => ViewRadius(setup::ViewRadius),
-	33 => PlayerOptions(setup::PlayerOptions),
-	34 => ServerTags(setup::ServerTags),
+	setup {
+		20 => WorldSettings { direction: s2c } [compressed],
+		21 => WorldLoadProgress { direction: s2c },
+		22 => WorldLoadFinished { direction: s2c },
+		23 => RequestAssets { direction: c2s } [compressed],
+		24 => AssetInitialize { direction: s2c },
+		25 => AssetPart { direction: s2c } [compressed],
+		26 => AssetFinalize { direction: s2c },
+		27 => RemoveAssets { direction: s2c },
+		28 => RequestCommonAssetsRebuild { direction: s2c },
+		29 => SetUpdateRate { direction: s2c },
+		30 => SetTimeDilation { direction: s2c },
+		31 => UpdateFeatures { direction: s2c },
+		32 => ViewRadius,
+		33 => PlayerOptions { direction: c2s },
+		34 => ServerTags { direction: s2c },
+	}
+	assets {
+		40 => UpdateBlockTypes { direction: s2c } [compressed],
+		41 => UpdateBlockHitboxes { direction: s2c } [compressed],
+		42 => UpdateBlockSoundSets { direction: s2c } [compressed],
+		43 => UpdateItemSoundSets { direction: s2c } [compressed],
+		44 => UpdateBlockParticleSets { direction: s2c } [compressed],
+		45 => UpdateBlockBreakingDecals { direction: s2c } [compressed],
+		46 => UpdateBlockSets { direction: s2c } [compressed],
+		47 => UpdateWeathers { direction: s2c } [compressed],
+		48 => UpdateTrails { direction: s2c } [compressed],
+		49 => UpdateParticleSystems { direction: s2c } [compressed],
+		50 => UpdateParticleSpawners { direction: s2c } [compressed],
+		51 => UpdateEntityEffects { direction: s2c } [compressed],
+		52 => UpdateItemPlayerAnimations { direction: s2c } [compressed],
+		53 => UpdateModelVFXs { direction: s2c } [compressed],
+		54 => UpdateItems { direction: s2c } [compressed],
+		55 => UpdateItemQualities { direction: s2c } [compressed],
+		56 => UpdateItemCategories { direction: s2c } [compressed],
+		57 => UpdateItemReticles { direction: s2c } [compressed],
+		58 => UpdateFieldcraftCategories { direction: s2c } [compressed],
+		59 => UpdateResourceTypes { direction: s2c } [compressed],
+		60 => UpdateRecipes { direction: s2c } [compressed],
+		61 => UpdateEnvironments { direction: s2c } [compressed],
+		62 => UpdateAmbienceFX { direction: s2c } [compressed],
+		63 => UpdateFluidFX { direction: s2c } [compressed],
+		64 => UpdateTranslations { direction: s2c } [compressed],
+		65 => UpdateSoundEvents { direction: s2c } [compressed],
+		66 => UpdateInteractions { direction: s2c } [compressed],
+		67 => UpdateRootInteractions { direction: s2c } [compressed],
+		68 => UpdateUnarmedInteractions { direction: s2c } [compressed],
+		69 => TrackOrUpdateObjective { direction: s2c },
+		70 => UntrackObjective { direction: s2c },
+		71 => UpdateObjectiveTask { direction: s2c },
+		72 => UpdateEntityStatTypes { direction: s2c } [compressed],
+		73 => UpdateEntityUIComponents { direction: s2c } [compressed],
+		74 => UpdateHitboxCollisionConfig { direction: s2c } [compressed],
+		75 => UpdateRepulsionConfig { direction: s2c } [compressed],
+		76 => UpdateViewBobbing { direction: s2c } [compressed],
+		77 => UpdateCameraShake { direction: s2c } [compressed],
+		78 => UpdateBlockGroups { direction: s2c } [compressed],
+		79 => UpdateSoundSets { direction: s2c } [compressed],
+		80 => UpdateAudioCategories { direction: s2c } [compressed],
+		81 => UpdateReverbEffects { direction: s2c } [compressed],
+		82 => UpdateEqualizerEffects { direction: s2c } [compressed],
+		83 => UpdateFluids { direction: s2c } [compressed],
+		84 => UpdateTagPatterns { direction: s2c } [compressed],
+		85 => UpdateProjectileConfigs { direction: s2c } [compressed],
+	}
 
-	// Assets
-	40 => UpdateBlockTypes(assets::UpdateBlockTypes) [compressed],
-	41 => UpdateBlockHitboxes(assets::UpdateBlockHitboxes) [compressed],
-	42 => UpdateBlockSoundSets(assets::UpdateBlockSoundSets) [compressed],
-	43 => UpdateItemSoundSets(assets::UpdateItemSoundSets) [compressed],
-	44 => UpdateBlockParticleSets(assets::UpdateBlockParticleSets) [compressed],
-	45 => UpdateBlockBreakingDecals(assets::UpdateBlockBreakingDecals) [compressed],
-	46 => UpdateBlockSets(assets::UpdateBlockSets) [compressed],
-	47 => UpdateWeathers(assets::UpdateWeathers) [compressed],
-	48 => UpdateTrails(assets::UpdateTrails) [compressed],
-	49 => UpdateParticleSystems(assets::UpdateParticleSystems) [compressed],
-	50 => UpdateParticleSpawners(assets::UpdateParticleSpawners) [compressed],
-	51 => UpdateEntityEffects(assets::UpdateEntityEffects) [compressed],
-	52 => UpdateItemPlayerAnimations(assets::UpdateItemPlayerAnimations) [compressed],
-	53 => UpdateModelvfxs(assets::UpdateModelVFXs) [compressed],
-	54 => UpdateItems(assets::UpdateItems) [compressed],
-	55 => UpdateItemQualities(assets::UpdateItemQualities) [compressed],
-	56 => UpdateItemCategories(assets::UpdateItemCategories) [compressed],
-	57 => UpdateItemReticles(assets::UpdateItemReticles) [compressed],
-	58 => UpdateFieldcraftCategories(assets::UpdateFieldcraftCategories) [compressed],
-	59 => UpdateResourceTypes(assets::UpdateResourceTypes) [compressed],
-	60 => UpdateRecipes(assets::UpdateRecipes) [compressed],
-	61 => UpdateEnvironments(assets::UpdateEnvironments) [compressed],
-	62 => UpdateAmbienceFX(assets::UpdateAmbienceFX) [compressed],
-	63 => UpdateFluidFX(assets::UpdateFluidFX) [compressed],
-	64 => UpdateTranslations(assets::UpdateTranslations) [compressed],
-	65 => UpdateSoundEvents(assets::UpdateSoundEvents) [compressed],
-	66 => UpdateInteractions(assets::UpdateInteractions) [compressed],
-	67 => UpdateRootInteractions(assets::UpdateRootInteractions) [compressed],
-	68 => UpdateUnarmedInteractions(assets::UpdateUnarmedInteractions) [compressed],
-	69 => TrackOrUpdateObjective(assets::TrackOrUpdateObjective),
-	70 => UntrackObjective(assets::UntrackObjective),
-	71 => UpdateObjectiveTask(assets::UpdateObjectiveTask),
-	72 => UpdateEntityStatTypes(assets::UpdateEntityStatTypes) [compressed],
-	73 => UpdateEntityUIComponents(assets::UpdateEntityUIComponents) [compressed],
-	74 => UpdateHitboxCollisionConfig(assets::UpdateHitboxCollisionConfig) [compressed],
-	75 => UpdateRepulsionConfig(assets::UpdateRepulsionConfig) [compressed],
-	76 => UpdateViewBobbing(assets::UpdateViewBobbing) [compressed],
-	77 => UpdateCameraShake(assets::UpdateCameraShake) [compressed],
-	78 => UpdateBlockGroups(assets::UpdateBlockGroups) [compressed],
-	79 => UpdateSoundSets(assets::UpdateSoundSets) [compressed],
-	80 => UpdateAudioCategories(assets::UpdateAudioCategories) [compressed],
-	81 => UpdateReverbEffects(assets::UpdateReverbEffects) [compressed],
-	82 => UpdateEqualizerEffects(assets::UpdateEqualizerEffects) [compressed],
-	83 => UpdateFluids(assets::UpdateFluids) [compressed],
-	84 => UpdateTagPatterns(assets::UpdateTagPatterns) [compressed],
-	85 => UpdateProjectileConfigs(assets::UpdateProjectileConfigs) [compressed],
+	player {
+		100 => SetClientId { direction: s2c },
+		101 => SetGameMode { direction: s2c },
+		102 => SetMovementStates { direction: s2c },
+		103 => SetBlockPlacementOverride { direction: s2c },
+		104 => JoinWorld { direction: s2c },
+		105 => ClientReady { direction: c2s },
+		106 => LoadHotbar { direction: c2s },
+		107 => SaveHotbar { direction: c2s },
+		108 => ClientMovement { direction: c2s },
+		109 => ClientTeleport { direction: s2c },
+		110 => UpdateMovementSettings { direction: s2c },
+		111 => MouseInteraction { direction: c2s },
+		112 => DamageInfo { direction: s2c },
+		113 => ReticleEvent { direction: s2c },
+		114 => DisplayDebug { direction: s2c },
+		115 => ClearDebugShapes { direction: s2c },
+		116 => SyncPlayerPreferences { direction: c2s },
+		117 => ClientPlaceBlock { direction: c2s },
+		118 => UpdateMemoriesFeatureStatus { direction: s2c },
+		119 => RemoveMapMarker { direction: c2s },
+	}
 
-	// Player
-	100 => SetClientId(player::SetClientId),
-	101 => SetGameMode(player::SetGameMode),
-	102 => SetMovementStates(player::SetMovementStates),
-	103 => SetBlockPlacementOverride(player::SetBlockPlacementOverride),
-	104 => JoinWorld(player::JoinWorld),
-	105 => ClientReady(player::ClientReady),
-	106 => LoadHotbar(player::LoadHotbar),
-	107 => SaveHotbar(player::SaveHotbar),
-	108 => ClientMovement(player::ClientMovement),
-	109 => ClientTeleport(player::ClientTeleport),
-	110 => UpdateMovementSettings(player::UpdateMovementSettings),
-	111 => MouseInteraction(player::MouseInteraction),
-	112 => DamageInfo(player::DamageInfo),
-	113 => ReticleEvent(player::ReticleEvent),
-	114 => DisplayDebug(player::DisplayDebug),
-	115 => ClearDebugShapes(player::ClearDebugShapes),
-	116 => SyncPlayerPreferences(player::SyncPlayerPreferences),
-	117 => ClientPlaceBlock(player::ClientPlaceBlock),
-	118 => UpdateMemoriesFeatureStatus(player::UpdateMemoriesFeatureStatus),
-	119 => RemoveMapMarker(player::RemoveMapMarker),
+	world {
+		131 => SetChunk { direction: s2c, channel: chunks } [compressed],
+		132 => SetChunkHeightmap { direction: s2c, channel: chunks } [compressed],
+		133 => SetChunkTintmap { direction: s2c, channel: chunks } [compressed],
+		134 => SetChunkEnvironments { direction: s2c, channel: chunks } [compressed],
+		135 => UnloadChunk { direction: s2c, channel: chunks },
+		136 => SetFluids { direction: s2c, channel: chunks } [compressed], // There is a gap here even though it's still the same section
+		140 => ServerSetBlock { direction: s2c, channel: chunks },
+		141 => ServerSetBlocks { direction: s2c, channel: chunks },
+		142 => ServerSetFluid { direction: s2c, channel: chunks },
+		143 => ServerSetFluids { direction: s2c, channel: chunks },
+		144 => UpdateBlockDamage { direction: s2c, channel: chunks },
+		145 => UpdateTimeSettings { direction: s2c },
+		146 => UpdateTime { direction: s2c },
+		147 => UpdateEditorTimeOverride { direction: s2c },
+		148 => ClearEditorTimeOverride { direction: s2c },
+		149 => UpdateWeather { direction: s2c },
+		150 => UpdateEditorWeatherOverride { direction: s2c },
+		151 => UpdateEnvironmentMusic { direction: s2c },
+		152 => SpawnParticleSystem { direction: s2c },
+		153 => SpawnBlockParticleSystem { direction: s2c },
+		154 => PlaySoundEvent2D { direction: s2c },
+		155 => PlaySoundEvent3D { direction: s2c },
+		156 => PlaySoundEventEntity { direction: s2c },
+		157 => UpdateSleepState { direction: s2c },
+		158 => SetPaused { direction: c2s },
+		159 => ServerSetPaused { direction: s2c },
+	}
 
-	// World
-	131 => SetChunk(world::SetChunk) [compressed],
-	132 => SetChunkHeightmap(world::SetChunkHeightmap) [compressed],
-	133 => SetChunkTintmap(world::SetChunkTintmap) [compressed],
-	134 => SetChunkEnvironments(world::SetChunkEnvironments) [compressed],
-	135 => UnloadChunk(world::UnloadChunk),
-	136 => SetFluids(world::SetFluids) [compressed], // There is a gap here even though it's still the same section
-	140 => ServerSetBlock(world::ServerSetBlock),
-	141 => ServerSetBlocks(world::ServerSetBlocks),
-	142 => ServerSetFluid(world::ServerSetFluid),
-	143 => ServerSetFluids(world::ServerSetFluids),
-	144 => UpdateBlockDamage(world::UpdateBlockDamage),
-	145 => UpdateTimeSettings(world::UpdateTimeSettings),
-	146 => UpdateTime(world::UpdateTime),
-	147 => UpdateEditorTimeOverride(world::UpdateEditorTimeOverride),
-	148 => ClearEditorTimeOverride(world::ClearEditorTimeOverride),
-	149 => UpdateWeather(world::UpdateWeather),
-	150 => UpdateEditorWeatherOverride(world::UpdateEditorWeatherOverride),
-	151 => UpdateEnvironmentMusic(world::UpdateEnvironmentMusic),
-	152 => SpawnParticleSystem(world::SpawnParticleSystem),
-	153 => SpawnBlockParticleSystem(world::SpawnBlockParticleSystem),
-	154 => PlaySoundEvent2D(world::PlaySoundEvent2D),
-	155 => PlaySoundEvent3D(world::PlaySoundEvent3D),
-	156 => PlaySoundEventEntity(world::PlaySoundEventEntity),
-	157 => UpdateSleepState(world::UpdateSleepState),
-	158 => SetPaused(world::SetPaused),
-	159 => ServerSetPaused(world::ServerSetPaused),
+	entities {
+		161 => EntityUpdates { direction: s2c } [compressed],
+		162 => PlayAnimation { direction: s2c },
+		163 => ChangeVelocity { direction: s2c },
+		164 => ApplyKnockback { direction: s2c },
+		165 => SpawnModelParticles { direction: s2c },
+		166 => MountMovement { direction: c2s },
+	}
 
-	// Entities
-	160 => SetEntitySeed(entities::SetEntitySeed),
-	161 => EntityUpdates(entities::EntityUpdates) [compressed],
-	162 => PlayAnimation(entities::PlayAnimation),
-	163 => ChangeVelocity(entities::ChangeVelocity),
-	164 => ApplyKnockback(entities::ApplyKnockback),
-	165 => SpawnModelParticles(entities::SpawnModelParticles),
-	166 => MountMovement(entities::MountMovement),
+	inventory {
+		170 => UpdatePlayerInventory { direction: s2c } [compressed],
+		171 => SetCreativeItem { direction: c2s },
+		172 => DropCreativeItem { direction: c2s },
+		173 => SmartGiveCreativeItem { direction: c2s },
+		174 => DropItemStack { direction: c2s },
+		175 => MoveItemStack { direction: c2s },
+		176 => SmartMoveItemStack,
+		177 => SetActiveSlot,
+		178 => SwitchHotbarBlockSet { direction: c2s },
+		179 => InventoryAction { direction: c2s },
+	}
 
-	// Inventory
-	170 => UpdatePlayerInventory(inventory::UpdatePlayerInventory) [compressed],
-	171 => SetCreativeItem(inventory::SetCreativeItem),
-	172 => DropCreativeItem(inventory::DropCreativeItem),
-	173 => SmartGiveCreativeItem(inventory::SmartGiveCreativeItem),
-	174 => DropItemStack(inventory::DropItemStack),
-	175 => MoveItemStack(inventory::MoveItemStack),
-	176 => SmartMoveItemStack(inventory::SmartMoveItemStack),
-	177 => SetActiveSlot(inventory::SetActiveSlot),
-	178 => SwitchHotbarBlockSet(inventory::SwitchHotbarBlockSet),
-	179 => InventoryAction(inventory::InventoryAction),
+	window {
+		200 => OpenWindow { direction: s2c } [compressed],
+		201 => UpdateWindow { direction: s2c } [compressed],
+		202 => CloseWindow,
+		203 => SendWindowAction { direction: c2s },
+		204 => ClientOpenWindow { direction: c2s },
+	}
 
-	// Window
-	200 => OpenWindow(window::OpenWindow) [compressed],
-	201 => UpdateWindow(window::UpdateWindow) [compressed],
-	202 => CloseWindow(window::CloseWindow),
-	203 => SendWindowAction(window::SendWindowAction),
-	204 => ClientOpenWindow(window::ClientOpenWindow),
+	interface {
+		210 => ServerMessage { direction: s2c },
+		211 => ChatMessage { direction: s2c },
+		212 => Notification { direction: c2s },
+		213 => KillFeedMessage { direction: s2c },
+		214 => ShowEventTitle { direction: s2c },
+		215 => HideEventTitle { direction: s2c },
+		216 => SetPage { direction: s2c },
+		217 => CustomHud { direction: s2c } [compressed],
+		218 => CustomPage { direction: s2c } [compressed],
+		219 => CustomPageEvent { direction: c2s },
+		222 => EditorBlocksChange { direction: s2c } [compressed],
+		223 => ServerInfo { direction: s2c },
+		224 => AddToServerPlayerList { direction: s2c },
+		225 => RemoveFromServerPlayerList { direction: s2c },
+		226 => UpdateServerPlayerList { direction: s2c },
+		227 => UpdateServerPlayerListPing { direction: s2c },
+		228 => UpdateKnownRecipes { direction: s2c },
+		229 => UpdatePortal { direction: s2c },
+		230 => UpdateVisibleHudComponents { direction: s2c },
+		231 => ResetUserInterfaceState { direction: s2c },
+		232 => UpdateLanguage { direction: c2s },
+		233 => WorldSavingStatus { direction: s2c },
+		234 => OpenChatWithCommand { direction: s2c },
+	}
 
-	// Interface
-	210 => ServerMessage(interface::ServerMessage),
-	211 => ChatMessage(interface::ChatMessage),
-	212 => Notification(interface::Notification),
-	213 => KillFeedMessage(interface::KillFeedMessage),
-	214 => ShowEventTitle(interface::ShowEventTitle),
-	215 => HideEventTitle(interface::HideEventTitle),
-	216 => SetPage(interface::SetPage),
-	217 => CustomHud(interface::CustomHud) [compressed],
-	218 => CustomPage(interface::CustomPage) [compressed],
-	219 => CustomPageEvent(interface::CustomPageEvent),
-	222 => EditorBlocksChange(interface::EditorBlocksChange) [compressed],
-	223 => ServerInfo(interface::ServerInfo),
-	224 => AddToServerPlayerList(interface::AddToServerPlayerList),
-	225 => RemoveFromServerPlayerList(interface::RemoveFromServerPlayerList),
-	226 => UpdateServerPlayerList(interface::UpdateServerPlayerList),
-	227 => UpdateServerPlayerListPing(interface::UpdateServerPlayerListPing),
-	228 => UpdateKnownRecipes(interface::UpdateKnownRecipes),
-	229 => UpdatePortal(interface::UpdatePortal),
-	230 => UpdateVisibleHudComponents(interface::UpdateVisibleHudComponents),
-	231 => ResetUserInterfaceState(interface::ResetUserInterfaceState),
-	232 => UpdateLanguage(interface::UpdateLanguage),
-	233 => WorldSavingStatus(interface::WorldSavingStatus),
-	234 => OpenChatWithCommand(interface::OpenChatWithCommand),
+	worldmap {
+		240 => UpdateWorldMapSettings { direction: s2c },
+		241 => UpdateWorldMap { direction: s2c, channel: world_map } [compressed],
+		242 => ClearWorldMap { direction: s2c, channel: world_map },
+		243 => UpdateWorldMapVisible { direction: c2s },
+		244 => TeleportToWorldMapMarker { direction: c2s },
+		245 => TeleportToWorldMapPosition { direction: c2s },
+	}
 
-	// World Map
-	240 => UpdateWorldMapSettings(worldmap::UpdateWorldMapSettings),
-	241 => UpdateWorldMap(worldmap::UpdateWorldMap) [compressed],
-	242 => ClearWorldMap(worldmap::ClearWorldMap),
-	243 => UpdateWorldMapVisible(worldmap::UpdateWorldMapVisible),
-	244 => TeleportToWorldMapMarker(worldmap::TeleportToWorldMapMarker),
-	245 => TeleportToWorldMapPosition(worldmap::TeleportToWorldMapPosition),
+	serveraccess {
+		250 => RequestServerAccess { direction: s2c },
+		251 => UpdateServerAccess { direction: c2s },
+		252 => SetServerAccess { direction: c2s },
+	}
 
-	// Server Access
-	250 => RequestServerAccess(serveraccess::RequestServerAccess),
-	251 => UpdateServerAccess(serveraccess::UpdateServerAccess),
-	252 => SetServerAccess(serveraccess::SetServerAccess),
+	machinima {
+		260 => RequestMachinimaActorModel { direction: c2s },
+		261 => SetMachinimaActorModel { direction: s2c },
+		262 => UpdateMachinimaScene [compressed],
+	}
 
-	// Machinima
-	260 => RequestMachinimaActorModel(machinima::RequestMachinimaActorModel),
-	261 => SetMachinimaActorModel(machinima::SetMachinimaActorModel),
-	262 => UpdateMachinimaScene(machinima::UpdateMachinimaScene) [compressed],
+	camera {
+		280 => SetServerCamera { direction: s2c },
+		281 => CameraShakeEffect { direction: s2c },
+		282 => RequestFlyCameraMode { direction: c2s },
+		283 => SetFlyCameraMode { direction: s2c },
+	}
 
-	// Camera
-	280 => SetServerCamera(camera::SetServerCamera),
-	281 => CameraShakeEffect(camera::CameraShakeEffect),
-	282 => RequestFlyCameraMode(camera::RequestFlyCameraMode),
-	283 => SetFlyCameraMode(camera::SetFlyCameraMode),
+	interaction {
+		290 => SyncInteractionChains,
+		291 => CancelInteractionChain { direction: s2c },
+		292 => PlayInteractionFor { direction: s2c },
+		293 => MountNPC { direction: s2c },
+		294 => DismountNPC,
+	}
 
-	// Interaction
-	290 => SyncInteractionChains(interaction::SyncInteractionChains),
-	291 => CancelInteractionChain(interaction::CancelInteractionChain),
-	292 => PlayInteractionFor(interaction::PlayInteractionFor),
-	293 => MountNPC(interaction::MountNPC),
-	294 => DismountNPC(interaction::DismountNPC),
+	asseteditor {
+		300 => FailureReply,
+		301 => SuccessReply,
+		302 => AssetEditorInitialize { direction: c2s },
+		303 => AssetEditorAuthorization { direction: s2c },
+		304 => AssetEditorCapabilities { direction: s2c },
+		305 => AssetEditorSetupSchemas { direction: s2c } [compressed],
+		306 => AssetEditorSetupAssetTypes { direction: s2c },
+		307 => AssetEditorCreateDirectory { direction: c2s },
+		308 => AssetEditorDeleteDirectory { direction: c2s },
+		309 => AssetEditorRenameDirectory { direction: c2s },
+		310 => AssetEditorFetchAsset { direction: c2s },
+		311 => AssetEditorFetchJsonAssetWithParents { direction: c2s },
+		312 => AssetEditorFetchAssetReply { direction: s2c },
+		313 => AssetEditorFetchJsonAssetWithParentsReply { direction: s2c } [compressed],
+		314 => AssetEditorAssetPackSetup { direction: s2c },
+		315 => AssetEditorUpdateAssetPack,
+		316 => AssetEditorCreateAssetPack { direction: c2s },
+		317 => AssetEditorDeleteAssetPack,
+		318 => AssetEditorEnableAssetPack { direction: s2c },
+		319 => AssetEditorAssetListSetup { direction: s2c } [compressed],
+		320 => AssetEditorAssetListUpdate { direction: s2c } [compressed],
+		321 => AssetEditorRequestChildrenList { direction: c2s },
+		322 => AssetEditorRequestChildrenListReply { direction: s2c },
+		323 => AssetEditorUpdateJsonAsset { direction: c2s } [compressed],
+		324 => AssetEditorUpdateAsset { direction: c2s },
+		325 => AssetEditorJsonAssetUpdated { direction: s2c },
+		326 => AssetEditorAssetUpdated { direction: s2c },
+		327 => AssetEditorCreateAsset { direction: c2s },
+		328 => AssetEditorRenameAsset { direction: c2s },
+		329 => AssetEditorDeleteAsset { direction: c2s },
+		330 => AssetEditorDiscardChanges { direction: c2s },
+		331 => AssetEditorFetchAutoCompleteData { direction: c2s },
+		332 => AssetEditorFetchAutoCompleteDataReply { direction: s2c },
+		333 => AssetEditorRequestDataset { direction: c2s },
+		334 => AssetEditorRequestDatasetReply { direction: s2c },
+		335 => AssetEditorActivateButton { direction: c2s },
+		336 => AssetEditorSelectAsset { direction: c2s },
+		337 => AssetEditorPopupNotification { direction: s2c },
+		338 => AssetEditorFetchLastModifiedAssets { direction: c2s },
+		339 => AssetEditorLastModifiedAssets { direction: s2c },
+		340 => AssetEditorModifiedAssetsCount { direction: s2c },
+		341 => AssetEditorSubscribeModifiedAssetsChanges { direction: c2s },
+		342 => AssetEditorExportAssets { direction: c2s },
+		343 => AssetEditorExportAssetInitialize { direction: s2c },
+		344 => AssetEditorExportAssetPart { direction: s2c } [compressed],
+		345 => AssetEditorExportAssetFinalize { direction: s2c },
+		346 => AssetEditorExportDeleteAssets { direction: s2c },
+		347 => AssetEditorExportComplete { direction: s2c },
+		348 => AssetEditorRebuildCaches { direction: s2c },
+		349 => AssetEditorUndoChanges { direction: c2s },
+		350 => AssetEditorRedoChanges { direction: c2s },
+		351 => AssetEditorUndoRedoReply { direction: s2c },
+		352 => AssetEditorSetGameTime { direction: c2s },
+		353 => AssetEditorUpdateSecondsPerGameDay { direction: s2c },
+		354 => AssetEditorUpdateWeatherPreviewLock { direction: c2s },
+		355 => AssetEditorUpdateModelPreview { direction: s2c },
+	}
 
-	// Asset Editor
-	300 => FailureReply(asseteditor::FailureReply),
-	301 => SuccessReply(asseteditor::SuccessReply),
-	302 => AssetEditorInitialize(asseteditor::AssetEditorInitialize),
-	303 => AssetEditorAuthorization(asseteditor::AssetEditorAuthorization),
-	304 => AssetEditorCapabilities(asseteditor::AssetEditorCapabilities),
-	305 => AssetEditorSetupSchemas(asseteditor::AssetEditorSetupSchemas) [compressed],
-	306 => AssetEditorSetupAssetTypes(asseteditor::AssetEditorSetupAssetTypes),
-	307 => AssetEditorCreateDirectory(asseteditor::AssetEditorCreateDirectory),
-	308 => AssetEditorDeleteDirectory(asseteditor::AssetEditorDeleteDirectory),
-	309 => AssetEditorRenameDirectory(asseteditor::AssetEditorRenameDirectory),
-	310 => AssetEditorFetchAsset(asseteditor::AssetEditorFetchAsset),
-	311 => AssetEditorFetchJsonAssetWithParents(asseteditor::AssetEditorFetchJsonAssetWithParents),
-	312 => AssetEditorFetchAssetReply(asseteditor::AssetEditorFetchAssetReply),
-	313 => AssetEditorFetchJsonAssetWithParentsReply(asseteditor::AssetEditorFetchJsonAssetWithParentsReply) [compressed],
-	314 => AssetEditorAssetPackSetup(asseteditor::AssetEditorAssetPackSetup),
-	315 => AssetEditorUpdateAssetPack(asseteditor::AssetEditorUpdateAssetPack),
-	316 => AssetEditorCreateAssetPack(asseteditor::AssetEditorCreateAssetPack),
-	317 => AssetEditorDeleteAssetPack(asseteditor::AssetEditorDeleteAssetPack),
-	318 => AssetEditorEnableAssetPack(asseteditor::AssetEditorEnableAssetPack),
-	319 => AssetEditorAssetListSetup(asseteditor::AssetEditorAssetListSetup) [compressed],
-	320 => AssetEditorAssetListUpdate(asseteditor::AssetEditorAssetListUpdate) [compressed],
-	321 => AssetEditorRequestChildrenList(asseteditor::AssetEditorRequestChildrenList),
-	322 => AssetEditorRequestChildrenListReply(asseteditor::AssetEditorRequestChildrenListReply),
-	323 => AssetEditorUpdateJsonAsset(asseteditor::AssetEditorUpdateJsonAsset) [compressed],
-	324 => AssetEditorUpdateAsset(asseteditor::AssetEditorUpdateAsset),
-	325 => AssetEditorJsonAssetUpdated(asseteditor::AssetEditorJsonAssetUpdated),
-	326 => AssetEditorAssetUpdated(asseteditor::AssetEditorAssetUpdated),
-	327 => AssetEditorCreateAsset(asseteditor::AssetEditorCreateAsset),
-	328 => AssetEditorRenameAsset(asseteditor::AssetEditorRenameAsset),
-	329 => AssetEditorDeleteAsset(asseteditor::AssetEditorDeleteAsset),
-	330 => AssetEditorDiscardChanges(asseteditor::AssetEditorDiscardChanges),
-	331 => AssetEditorFetchAutoCompleteData(asseteditor::AssetEditorFetchAutoCompleteData),
-	332 => AssetEditorFetchAutoCompleteDataReply(asseteditor::AssetEditorFetchAutoCompleteDataReply),
-	333 => AssetEditorRequestDataset(asseteditor::AssetEditorRequestDataset),
-	334 => AssetEditorRequestDatasetReply(asseteditor::AssetEditorRequestDatasetReply),
-	335 => AssetEditorActivateButton(asseteditor::AssetEditorActivateButton),
-	336 => AssetEditorSelectAsset(asseteditor::AssetEditorSelectAsset),
-	337 => AssetEditorPopupNotification(asseteditor::AssetEditorPopupNotification),
-	338 => AssetEditorFetchLastModifiedAssets(asseteditor::AssetEditorFetchLastModifiedAssets),
-	339 => AssetEditorLastModifiedAssets(asseteditor::AssetEditorLastModifiedAssets),
-	340 => AssetEditorModifiedAssetsCount(asseteditor::AssetEditorModifiedAssetsCount),
-	341 => AssetEditorSubscribeModifiedAssetsChanges(asseteditor::AssetEditorSubscribeModifiedAssetsChanges),
-	342 => AssetEditorExportAssets(asseteditor::AssetEditorExportAssets),
-	343 => AssetEditorExportAssetInitialize(asseteditor::AssetEditorExportAssetInitialize),
-	344 => AssetEditorExportAssetPart(asseteditor::AssetEditorExportAssetPart) [compressed],
-	345 => AssetEditorExportAssetFinalize(asseteditor::AssetEditorExportAssetFinalize),
-	346 => AssetEditorExportDeleteAssets(asseteditor::AssetEditorExportDeleteAssets),
-	347 => AssetEditorExportComplete(asseteditor::AssetEditorExportComplete),
-	348 => AssetEditorRebuildCaches(asseteditor::AssetEditorRebuildCaches),
-	349 => AssetEditorUndoChanges(asseteditor::AssetEditorUndoChanges),
-	350 => AssetEditorRedoChanges(asseteditor::AssetEditorRedoChanges),
-	351 => AssetEditorUndoRedoReply(asseteditor::AssetEditorUndoRedoReply),
-	352 => AssetEditorSetGameTime(asseteditor::AssetEditorSetGameTime),
-	353 => AssetEditorUpdateSecondsPerGameDay(asseteditor::AssetEditorUpdateSecondsPerGameDay),
-	354 => AssetEditorUpdateWeatherPreviewLock(asseteditor::AssetEditorUpdateWeatherPreviewLock),
-	355 => AssetEditorUpdateModelPreview(asseteditor::AssetEditorUpdateModelPreview),
+	// `world` was also defined above, this is split into 2 parts for some reason
+	world {
+		360 => UpdateSunSettings { direction: s2c },
+		361 => UpdatePostFxSettings { direction: s2c },
+	}
 
-	// World, part 2 for some reason
-	360 => UpdateSunSettings(world::UpdateSunSettings),
-	361 => UpdatePostFxSettings(world::UpdatePostFxSettings),
-
-	// Builder Tools
-	400 => BuilderToolArgUpdate(buildertools::BuilderToolArgUpdate),
-	401 => BuilderToolEntityAction(buildertools::BuilderToolEntityAction),
-	402 => BuilderToolSetEntityTransform(buildertools::BuilderToolSetEntityTransform),
-	403 => BuilderToolExtrudeAction(buildertools::BuilderToolExtrudeAction),
-	404 => BuilderToolStackArea(buildertools::BuilderToolStackArea),
-	405 => BuilderToolSelectionTransform(buildertools::BuilderToolSelectionTransform),
-	406 => BuilderToolRotateClipboard(buildertools::BuilderToolRotateClipboard),
-	407 => BuilderToolPasteClipboard(buildertools::BuilderToolPasteClipboard),
-	408 => BuilderToolSetTransformationModeState(buildertools::BuilderToolSetTransformationModeState),
-	409 => BuilderToolSelectionUpdate(buildertools::BuilderToolSelectionUpdate),
-	410 => BuilderToolSelectionToolAskForClipboard(buildertools::BuilderToolSelectionToolAskForClipboard),
-	411 => BuilderToolSelectionToolReplyWithClipboard(buildertools::BuilderToolSelectionToolReplyWithClipboard) [compressed],
-	412 => BuilderToolGeneralAction(buildertools::BuilderToolGeneralAction),
-	413 => BuilderToolOnUseInteraction(buildertools::BuilderToolOnUseInteraction),
-	414 => BuilderToolLineAction(buildertools::BuilderToolLineAction),
-	415 => BuilderToolShowAnchor(buildertools::BuilderToolShowAnchor),
-	416 => BuilderToolHideAnchors(buildertools::BuilderToolHideAnchors),
-	417 => PrefabUnselectPrefab(buildertools::PrefabUnselectPrefab),
-	418 => BuilderToolsSetSoundSet(buildertools::BuilderToolsSetSoundSet),
-	419 => BuilderToolLaserPointer(buildertools::BuilderToolLaserPointer),
-	420 => BuilderToolSetEntityScale(buildertools::BuilderToolSetEntityScale),
-	421 => BuilderToolSetEntityPickupEnabled(buildertools::BuilderToolSetEntityPickupEnabled),
-	422 => BuilderToolSetEntityLight(buildertools::BuilderToolSetEntityLight),
-	423 => BuilderToolSetNPCDebug(buildertools::BuilderToolSetNPCDebug),
+	buildertools {
+		400 => BuilderToolArgUpdate { direction: c2s },
+		401 => BuilderToolEntityAction { direction: c2s },
+		402 => BuilderToolSetEntityTransform { direction: c2s },
+		403 => BuilderToolExtrudeAction { direction: c2s },
+		404 => BuilderToolStackArea { direction: c2s },
+		405 => BuilderToolSelectionTransform { direction: c2s },
+		406 => BuilderToolRotateClipboard { direction: c2s },
+		407 => BuilderToolPasteClipboard { direction: c2s },
+		408 => BuilderToolSetTransformationModeState { direction: c2s },
+		409 => BuilderToolSelectionUpdate { direction: c2s },
+		410 => BuilderToolSelectionToolAskForClipboard { direction: c2s },
+		411 => BuilderToolSelectionToolReplyWithClipboard [compressed],
+		412 => BuilderToolGeneralAction { direction: c2s },
+		413 => BuilderToolOnUseInteraction { direction: c2s },
+		414 => BuilderToolLineAction { direction: c2s },
+		415 => BuilderToolShowAnchor { direction: s2c },
+		416 => BuilderToolHideAnchors { direction: s2c },
+		417 => PrefabUnselectPrefab { direction: c2s },
+		418 => BuilderToolsSetSoundSet { direction: s2c },
+		419 => BuilderToolLaserPointer { direction: s2c },
+		420 => BuilderToolSetEntityScale { direction: c2s },
+		421 => BuilderToolSetEntityPickupEnabled { direction: c2s },
+		422 => BuilderToolSetEntityLight { direction: c2s },
+		423 => BuilderToolSetNPCDebug { direction: c2s },
+	}
 }
